@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""adbnav - tiny terminal file browser for an Android phone over adb.
+
+Keys: up/down or j/k  move     enter/right/l  open folder
+      backspace/left/h  go up   p  pull (copy) highlighted item to ~/adb_pulled
+      g  go to path             q  quit
+"""
+import curses, os, shlex, subprocess, sys
+
+START = "/sdcard"
+DEST = os.path.expanduser("~/adb_pulled")
+
+
+def pick_device():
+    if os.environ.get("ANDROID_SERIAL"):
+        return os.environ["ANDROID_SERIAL"]
+    out = subprocess.run(["adb", "devices"], capture_output=True, text=True).stdout
+    devs = [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("device")]
+    if not devs:
+        sys.exit("No phone found. Connect it (USB or wireless adb) and try again.")
+    return devs[0]
+
+
+SERIAL = None
+
+
+def adb(*args):
+    return subprocess.run(["adb", "-s", SERIAL, *args], capture_output=True, text=True)
+
+
+def human(n):
+    for u in ("B", "K", "M", "G", "T"):
+        if n < 1024:
+            return f"{n:.0f}{u}" if u == "B" else f"{n:.1f}{u}"
+        n /= 1024
+    return f"{n:.1f}P"
+
+
+def listdir(path):
+    r = adb("shell", f"ls -lAp {shlex.quote(path + '/')}")
+    if r.returncode != 0 or ("Permission denied" in r.stdout + r.stderr and "total" not in r.stdout):
+        return None, (r.stdout + r.stderr).strip().splitlines()[-1:] or ["error"]
+    items = []
+    for line in r.stdout.splitlines():
+        if line.startswith("total") or not line.strip():
+            continue
+        p = line.split(None, 7)
+        if len(p) < 8:
+            continue
+        name = p[7].split(" -> ")[0]
+        isdir = name.endswith("/") or line[0] == "d" or (line[0] == "l" and p[7].endswith("/"))
+        name = name.rstrip("/")
+        size = 0 if isdir else (int(p[4]) if p[4].isdigit() else 0)
+        items.append((name, isdir, size, p[5]))
+    items.sort(key=lambda i: (not i[1], i[0].lower()))
+    return items, None
+
+
+def main(scr):
+    curses.curs_set(0)
+    curses.use_default_colors()
+    curses.init_pair(1, curses.COLOR_CYAN, -1)
+    curses.init_pair(2, curses.COLOR_BLACK, curses.COLOR_WHITE)
+    path, sel, top, msg = START, 0, 0, ""
+    items, err = listdir(path)
+    history = {}
+    while True:
+        h, w = scr.getmaxyx()
+        scr.erase()
+        scr.addnstr(0, 0, f" {SERIAL}  {path}", w - 1, curses.A_BOLD)
+        view = h - 3
+        if err:
+            scr.addnstr(2, 2, " ".join(err), w - 3)
+        elif items is not None:
+            if not items:
+                scr.addnstr(2, 2, "(empty)", w - 3)
+            sel = max(0, min(sel, len(items) - 1))
+            top = min(top, sel)
+            if sel >= top + view:
+                top = sel - view + 1
+            for row, (name, isdir, size, date) in enumerate(items[top:top + view]):
+                i = top + row
+                label = (name + "/") if isdir else name
+                right = f"{'' if isdir else human(size):>8}  {date}"
+                text = f" {label[:max(1, w - len(right) - 4)]:<{max(1, w - len(right) - 4)}} {right}"
+                attr = curses.color_pair(2) if i == sel else (curses.color_pair(1) | curses.A_BOLD if isdir else 0)
+                scr.addnstr(row + 1, 0, text, w - 1, attr)
+        scr.addnstr(h - 1, 0, (msg or " enter:open  backspace:up  p:pull  g:goto  q:quit")[:w - 1], w - 1, curses.A_DIM)
+        scr.refresh()
+        k = scr.getch()
+        msg = ""
+        n = len(items) if items else 0
+        if k in (ord("q"), 27):
+            return
+        elif k in (curses.KEY_DOWN, ord("j")):
+            sel = min(sel + 1, n - 1)
+        elif k in (curses.KEY_UP, ord("k")):
+            sel = max(sel - 1, 0)
+        elif k == curses.KEY_NPAGE:
+            sel = min(sel + view, n - 1)
+        elif k == curses.KEY_PPAGE:
+            sel = max(sel - view, 0)
+        elif k in (curses.KEY_HOME,):
+            sel = 0
+        elif k == curses.KEY_END:
+            sel = max(n - 1, 0)
+        elif k in (10, 13, curses.KEY_RIGHT, ord("l")) and items and items[sel][1]:
+            history[path] = sel
+            path = path.rstrip("/") + "/" + items[sel][0]
+            items, err = listdir(path)
+            sel = top = 0
+        elif k in (curses.KEY_BACKSPACE, 127, 8, curses.KEY_LEFT, ord("h")) and path not in ("/", ""):
+            path = os.path.dirname(path.rstrip("/")) or "/"
+            items, err = listdir(path)
+            sel, top = history.get(path, 0), 0
+        elif k == ord("p") and items:
+            src = path.rstrip("/") + "/" + items[sel][0]
+            os.makedirs(DEST, exist_ok=True)
+            msg = f" pulling {items[sel][0]} ..."
+            scr.addnstr(h - 1, 0, msg[:w - 1], w - 1)
+            scr.refresh()
+            r = adb("pull", src, DEST)
+            msg = f" saved to {DEST}" if r.returncode == 0 else f" failed: {(r.stderr or r.stdout).strip()[-80:]}"
+        elif k == ord("g"):
+            curses.echo(); curses.curs_set(1)
+            scr.addnstr(h - 1, 0, " go to: ".ljust(w - 1), w - 1)
+            s = scr.getstr(h - 1, 8, 200).decode().strip()
+            curses.noecho(); curses.curs_set(0)
+            if s:
+                items2, err2 = listdir(s.rstrip("/") or "/")
+                if err2 or items2 is None:
+                    msg = " cannot open that path"
+                else:
+                    path, items, err, sel, top = s.rstrip("/") or "/", items2, None, 0, 0
+
+
+if __name__ == "__main__":
+    SERIAL = pick_device()
+    curses.wrapper(main)

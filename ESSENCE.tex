@@ -1,0 +1,19 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}\usepackage{lmodern}\usepackage[margin=2.2cm]{geometry}\usepackage{enumitem}
+\newcommand{\code}[1]{\texttt{#1}}
+\title{src\_AdbExplorer --- what is essential}\author{Minervarr}\date{2026-12-26}
+\begin{document}\maketitle
+\section{What the repository contains}
+One file, \code{adbnav} (139 lines of Python 3, curses): a read-only terminal file browser for an Android phone over \code{adb}. Plus \code{LICENSE} (AGPL-3.0) and \code{.gitignore}.
+
+\section{Decision: the boundary is the whole program}
+The program was inventoried function by function: \code{pick\_device} (serial from \code{ANDROID\_SERIAL} or \code{adb devices}), \code{adb} (subprocess wrapper), \code{human} (size format), \code{listdir} (parses \code{adb shell ls -lAp}, sorts folders first) and \code{main} (the curses loop, keys, \code{pull}). Only \code{listdir} and \code{human} are UI-free, and together they are about 30 lines that depend on the \code{ls} output of Android's toolbox. That is not a reusable engine another application would embed; the program is a developer front end (a TUI, ``for nerds'') end to end.
+
+By the philosophy a TUI belongs in \code{test\_}, but moving the only file would leave \code{src\_} empty, which is destructive and would break the tests of \code{test\_AdbExplorer} that read it. Safest decision: \textbf{keep the program here unchanged} and record the proposal below. Nothing was removed from this repository: it already had no scripts, packaging, tests, docs or caches (those live in \code{test\_AdbExplorer} and \code{doc\_AdbExplorer}).
+
+\section{Platforms}
+None needed: Python 3 plus the \code{adb} binary of the Android platform-tools, on any desktop OS. No platform repo exists or is justified (it is not a public polished application).
+
+\section{Proposal for the author (C++ port)}
+The goal is C++ everywhere. Proposed split when ported: \code{src\_AdbExplorer} = a small C++ library (adb client: spawn \code{adb}, list a directory, parse \code{ls -lAp}, pull) with no UI; \code{test\_AdbExplorer} = the ncurses TUI using it, plus the existing fake-\code{adb} tests ported. Then the Python \code{adbnav} moves to \code{test\_} as the reference. Until the author approves, \code{adbnav} stays here.
+\end{document}
